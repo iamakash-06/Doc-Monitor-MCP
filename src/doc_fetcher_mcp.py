@@ -108,7 +108,17 @@ async def check_document_changes(ctx: Context, url: str) -> str:
 @mcp.tool()
 async def monitor_documentation(ctx: Context, url: str, notes: str = None) -> str:
     """
-    Add a documentation URL for monitoring, crawl and index it, and store in monitored_documentations, crawled_pages, and document_changes.
+    Add a documentation URL for monitoring, crawl and index its content with intelligent document
+    type detection (OpenAPI, sitemaps, text files, web pages) and store in searchable vector database.
+    
+    Args:
+        url (str): Complete HTTP/HTTPS URL to monitor. Supports API docs, OpenAPI specs, 
+                  sitemaps, markdown files, and web pages.
+        notes (str, optional): Optional notes for categorization and context.
+    
+    Returns:
+        str: JSON with success status, crawl_type, document_type, pages_crawled, 
+             chunks_stored, and message or error details.
     """
     logger.info(f"🚀 Starting documentation monitoring for: {url}")
     
@@ -296,7 +306,12 @@ async def _process_crawl_results(supabase_client, crawl_results: list, crawl_typ
 @mcp.tool()
 async def get_available_sources(ctx: Context) -> str:
     """
-    Get all available sources based on unique source metadata values.
+    Get all unique documentation sources currently indexed in the system for filtering
+    RAG queries and understanding available data scope.
+    
+    Returns:
+        str: JSON with success status, alphabetically sorted sources list (domain names,
+             API names, documentation sites), count of unique sources, and optional error.
     """
     try:
         supabase_client = ctx.request_context.lifespan_context.supabase_client
@@ -320,9 +335,13 @@ async def get_available_sources(ctx: Context) -> str:
 @mcp.tool()
 async def check_all_document_changes(ctx: Context) -> str:
     """
-    Check for changes in all documents in the database.
-    For each unique URL, crawl and check for changes, storing new versions if needed.
-    Returns a summary of all results.
+    Check all monitored documentation URLs for changes using content hashing, semantic analysis,
+    and structural comparison. Processes each URL sequentially and updates version tracking.
+    
+    Returns:
+        str: JSON with success status, total_urls_checked count, and results array containing
+             per-URL results with has_changes, change_summary, change_details, version_info,
+             and optional error messages.
     """
     try:
         crawler = ctx.request_context.lifespan_context.crawler
@@ -349,8 +368,19 @@ async def check_all_document_changes(ctx: Context) -> str:
 @mcp.tool()
 async def perform_rag_query(ctx: Context, query: str, source: str = None, match_count: int = 5, endpoint: str = None, method: str = None) -> str:
     """
-    Perform a RAG (Retrieval Augmented Generation) query on the stored content.
-    Uses vector search and supports filtering by source, endpoint, and method.
+    Perform semantic vector search across indexed documentation using natural language queries
+    with optional filtering by source, endpoint, and HTTP method.
+    
+    Args:
+        query (str): Natural language search query (questions, concepts, technical terms)
+        source (str, optional): Filter by documentation source/domain
+        match_count (int, optional): Max results to return (default: 5, range: 1-50)
+        endpoint (str, optional): Filter by API endpoint path (e.g., "/users")
+        method (str, optional): Filter by HTTP method (GET, POST, etc.)
+    
+    Returns:
+        str: JSON with query, applied filters, context_documents array (content, url, 
+             chunk_number, metadata, similarity scores), count, and success status.
     """
     try:
         supabase_client = ctx.request_context.lifespan_context.supabase_client
@@ -447,7 +477,17 @@ async def advanced_rag_query(ctx: Context, query: str, source: str = None, match
 @mcp.tool()
 async def get_document_history(ctx: Context, url: str) -> str:
     """
-    Get the change history for a document.
+    Get complete version history and change timeline for a monitored document,
+    showing evolution over time with change detection results.
+    
+    Args:
+        url (str): Complete URL of the monitored document (must exactly match
+                  the URL used during initial monitoring setup)
+    
+    Returns:
+        str: JSON with success status, url, and history array in reverse chronological
+             order containing version, change_type, change_summary, change_impact,
+             change_details, created_at timestamps, and optional error messages.
     """
     try:
         supabase_client = ctx.request_context.lifespan_context.supabase_client
@@ -463,7 +503,13 @@ async def get_document_history(ctx: Context, url: str) -> str:
 @mcp.tool()
 async def list_monitored_documentations(ctx: Context) -> str:
     """
-    List all documentation URLs currently being monitored.
+    List all documentation URLs currently under active monitoring with their configuration
+    details, status, and crawling history ordered by date added.
+    
+    Returns:
+        str: JSON with success status and monitored_documentations array containing url,
+             date_added, crawl_type, status, last_crawled_at, notes, metadata, and
+             optional error message.
     """
     try:
         supabase_client = ctx.request_context.lifespan_context.supabase_client
@@ -475,7 +521,16 @@ async def list_monitored_documentations(ctx: Context) -> str:
 @mcp.tool()
 async def delete_documentation_from_monitoring(ctx: Context, url: str) -> str:
     """
-    Delete a documentation URL from monitoring (set status to 'deleted').
+    Remove documentation URL from active monitoring by soft deletion (marks as 'deleted')
+    while preserving historical data and change tracking records for compliance.
+    
+    Args:
+        url (str): Complete URL to remove from monitoring (must exactly match
+                  existing monitored URL)
+    
+    Returns:
+        str: JSON with success status, url, confirmation message, or error details
+             ("Documentation not found" if URL not in monitoring system).
     """
     try:
         supabase_client = ctx.request_context.lifespan_context.supabase_client
