@@ -7,12 +7,12 @@ requires-python = ">=3.12"
 dependencies = [
     "crawl4ai==0.6.2",
     "mcp==1.7.1",
-    "supabase==2.15.1",
     "openai==1.71.0",
     "dotenv==0.9.9",
     "html2text==2025.4.15",
     "llama-index==0.10.63",
-    "llama-index-embeddings-openai==0.1.10"
+    "llama-index-embeddings-openai==0.1.10",
+    "psycopg2-binary==2.9.9"  # For PostgreSQL with vector support
 ]
 
 [dependency-groups]

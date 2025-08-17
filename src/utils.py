@@ -5,7 +5,7 @@ This module imports and exposes all utility functions from the modular component
 
 # Database operations
 from database import (
-    get_supabase_client,
+    get_db_connection,
     batch_upsert_documents
 )
 
@@ -71,7 +71,7 @@ from document_workflows import (
 # Export all functions for backward compatibility
 __all__ = [
     # Database
-    'get_supabase_client',
+    'get_db_connection',  # Changed from get_supabase_client
     'batch_upsert_documents',
     
     # Embeddings
@@ -118,4 +118,4 @@ __all__ = [
     'process_website_documentation',
     'check_and_update_document_changes',
     'create_crawl_summary'
-] 
+]

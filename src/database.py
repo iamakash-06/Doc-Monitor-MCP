@@ -1,91 +1,128 @@
 """
 Database operations for the doc-monitor MCP server.
-Handles Supabase client creation and document storage operations.
+Handles local PostgreSQL connection and document storage operations.
 """
 import os
 from typing import List, Dict, Any
 import concurrent.futures
-from supabase import create_client, Client
+import psycopg2
+from psycopg2.extras import Json
+import numpy as np
 
 from embeddings import batch_create_embeddings, contextualize_chunk_worker
 
-def get_supabase_client() -> Client:
+def register_vector(conn):
     """
-    Create and return a Supabase client using environment variables.
+    Register the vector type with PostgreSQL connection.
+    This is needed for pgvector support.
     """
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_KEY")
-    if not url or not key:
-        raise ValueError("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in environment variables")
-    return create_client(url, key)
+    cur = conn.cursor()
+    cur.execute("SELECT typname FROM pg_type WHERE typname = 'vector'")
+    if not cur.fetchone():
+        cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    
+    # Create a custom vector type adapter
+    def adapt_numpy_array(numpy_array):
+        return psycopg2.extensions.AsIs(f"'[{','.join(map(str, numpy_array))}]'::vector")
+    
+    # Register the adapter
+    psycopg2.extensions.register_adapter(np.ndarray, adapt_numpy_array)
+    
+    # Register the vector type
+    VECTOR = psycopg2.extensions.new_type(
+        (17001,),  # This OID might need to be adjusted based on your PostgreSQL setup
+        'vector',
+        lambda data, cursor: np.array(eval(data)) if data else None
+    )
+    psycopg2.extensions.register_type(VECTOR)
 
+def get_db_connection() -> psycopg2.extensions.connection:
+    """
+    Create and return a PostgreSQL connection using environment variables.
+    """
+    db_host = os.getenv("DB_HOST", "localhost")
+    db_port = os.getenv("DB_PORT", "5433")
+    db_name = os.getenv("DB_NAME", "postgres")
+    db_user = os.getenv("DB_USER", "postgres")
+    db_password = os.getenv("DB_PASSWORD", "postgres")
+    
+    conn = psycopg2.connect(
+        host=db_host,
+        port=db_port,
+        dbname=db_name,
+        user=db_user,
+        password=db_password
+    )
+    
+    # Register vector type support
+    register_vector(conn)
+    return conn
 
 def batch_upsert_documents(
-    client: Client, 
-    urls: List[str], 
+    conn: psycopg2.extensions.connection,
+    urls: List[str],
     chunk_numbers: List[int],
-    contents: List[str], 
+    contents: List[str],
     metadatas: List[Dict[str, Any]],
     url_to_full_document: Dict[str, str],
     batch_size: int = 20
 ) -> None:
     """
-    Add or update documents in the Supabase crawled_pages table in batches.
-    Deletes existing records with the same URLs before inserting to prevent duplicates.
+    Add or update documents in PostgreSQL in batches.
+    Handles document chunking, embedding creation, and storage.
     """
-    
     unique_urls = list(set(urls))
     
-    # Delete existing records to prevent duplicates
-    try:
+    with conn.cursor() as cur:
+        # Delete existing records for these URLs
         if unique_urls:
-            client.table("crawled_pages").delete().in_("url", unique_urls).execute()
-    except Exception as e:
-        print(f"Batch delete failed: {e}. Trying one-by-one deletion as fallback.")
-        for url in unique_urls:
-            try:
-                client.table("crawled_pages").delete().eq("url", url).execute()
-            except Exception as inner_e:
-                print(f"Error deleting record for URL {url}: {inner_e}")
-    
-    # Check if contextual embeddings are enabled
-    model_choice = os.getenv("MODEL_CHOICE")
-    use_contextual = bool(model_choice)
-    
-    # Process documents in batches
-    for i in range(0, len(contents), batch_size):
-        batch_end = min(i + batch_size, len(contents))
-        batch_urls = urls[i:batch_end]
-        batch_chunk_numbers = chunk_numbers[i:batch_end]
-        batch_contents = contents[i:batch_end]
-        batch_metadatas = metadatas[i:batch_end]
-        
-        # Apply contextual processing if enabled
-        if use_contextual:
-            contextual_contents = _process_contextual_batch(
-                batch_urls, batch_contents, batch_metadatas, url_to_full_document
+            cur.execute(
+                "DELETE FROM crawled_pages WHERE url = ANY(%s)",
+                (unique_urls,)
             )
-        else:
-            contextual_contents = batch_contents
         
-        # Create embeddings and batch data
-        batch_embeddings = batch_create_embeddings(contextual_contents)
-        batch_data = _build_batch_data(
-            batch_urls, batch_chunk_numbers, contextual_contents, 
-            batch_metadatas, batch_embeddings
-        )
-        
-        # Insert batch into database
-        try:
-            client.table("crawled_pages").insert(batch_data).execute()
-        except Exception as e:
-            print(f"Error inserting batch into Supabase: {e}")
-
+        # Process documents in batches
+        for i in range(0, len(contents), batch_size):
+            batch_end = min(i + batch_size, len(contents))
+            batch_urls = urls[i:batch_end]
+            batch_chunk_numbers = chunk_numbers[i:batch_end]
+            batch_contents = contents[i:batch_end]
+            batch_metadatas = metadatas[i:batch_end]
+            
+            # Apply contextual processing if enabled
+            if os.getenv("MODEL_CHOICE"):
+                processed_contents = _process_contextual_batch(
+                    batch_urls, batch_contents, batch_metadatas, url_to_full_document
+                )
+            else:
+                processed_contents = batch_contents
+            
+            # Create embeddings for the batch
+            batch_embeddings = batch_create_embeddings(processed_contents)
+            
+            # Insert each document in the batch
+            for j, content in enumerate(processed_contents):
+                try:
+                    cur.execute("""
+                        INSERT INTO crawled_pages 
+                        (url, chunk_number, content, metadata, embedding)
+                        VALUES (%s, %s, %s, %s, %s)
+                    """, (
+                        batch_urls[j],
+                        batch_chunk_numbers[j],
+                        content,
+                        Json(batch_metadatas[j]),
+                        np.array(batch_embeddings[j])
+                    ))
+                except Exception as e:
+                    print(f"Error inserting document {batch_urls[j]}: {e}")
+            
+            conn.commit()
 
 def _process_contextual_batch(
-    batch_urls: List[str], 
-    batch_contents: List[str], 
-    batch_metadatas: List[Dict[str, Any]], 
+    batch_urls: List[str],
+    batch_contents: List[str],
+    batch_metadatas: List[Dict[str, Any]],
     url_to_full_document: Dict[str, str]
 ) -> List[str]:
     """Process batch contents with contextual embeddings."""
@@ -118,28 +155,3 @@ def _process_contextual_batch(
         contextual_contents = batch_contents
     
     return contextual_contents
-
-
-def _build_batch_data(
-    batch_urls: List[str], 
-    batch_chunk_numbers: List[int], 
-    contextual_contents: List[str], 
-    batch_metadatas: List[Dict[str, Any]], 
-    batch_embeddings: List[List[float]]
-) -> List[Dict[str, Any]]:
-    """Build batch data for database insertion."""
-    batch_data = []
-    for j in range(len(contextual_contents)):
-        chunk_size = len(contextual_contents[j])
-        data = {
-            "url": batch_urls[j],
-            "chunk_number": batch_chunk_numbers[j],
-            "content": contextual_contents[j],
-            "metadata": {
-                "chunk_size": chunk_size,
-                **batch_metadatas[j]
-            },
-            "embedding": batch_embeddings[j]
-        }
-        batch_data.append(data)
-    return batch_data 

@@ -5,27 +5,15 @@ set -e
 
 echo "🚀 Running database migrations..."
 
-# Load environment variables
-source .env 2>/dev/null || echo "⚠️  No .env file found"
-
-# Set database connection from environment or Supabase format
-if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SERVICE_KEY" ]; then
-    # Extract details from Supabase URL
-    DB_HOST=$(echo $SUPABASE_URL | sed 's|https://||' | sed 's|.supabase.co.*|.supabase.co|')
-    DB_NAME="postgres"
-    DB_USER="postgres"
-    DB_PASSWORD="$SUPABASE_SERVICE_KEY"
-    DB_PORT="5432"
-    
-    export FLYWAY_URL="jdbc:postgresql://$DB_HOST:$DB_PORT/$DB_NAME?sslmode=require"
-    export FLYWAY_USER="$DB_USER"  
-    export FLYWAY_PASSWORD="$DB_PASSWORD"
-else
-    # Use standard PostgreSQL environment variables
-    export FLYWAY_URL="jdbc:postgresql://${DB_HOST:-localhost}:${DB_PORT:-5432}/${DB_NAME:-postgres}"
-    export FLYWAY_USER="${DB_USER:-postgres}"
-    export FLYWAY_PASSWORD="${DB_PASSWORD}"
+# Load environment variables if not already loaded
+if [ -z "$DB_PASSWORD" ]; then
+    source .env 2>/dev/null || echo "⚠️  No .env file found"
 fi
+
+# Ensure Flyway environment variables are set
+export FLYWAY_URL="jdbc:postgresql://${DB_HOST:-localhost}:${DB_PORT:-5433}/${DB_NAME:-postgres}"
+export FLYWAY_USER="${DB_USER:-postgres}"
+export FLYWAY_PASSWORD="${DB_PASSWORD:-postgres}"
 
 # Run Flyway migration
 if command -v flyway &> /dev/null; then
